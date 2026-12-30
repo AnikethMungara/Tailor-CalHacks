@@ -3,26 +3,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
-import random
 from typing import Awaitable, Callable
 
 from .db import log_run
 from .models import GenerateRequest, GeneratedMod, TestResult
-from .vision import analyze_screen
-
-try:
-    # Local-only demo pack (git-ignored). Absent in the public repo → no-ops.
-    from .demo import is_demo, match_demo
-except Exception:  # pragma: no cover
-
-    def is_demo() -> bool:
-        return False
-
-    def match_demo(prompt: str):  # type: ignore[no-redef]
-        return None
 from .tools import (
     WRITE_MOD_TOOL,
     WRITE_WIDGET_TOOL,
@@ -30,8 +16,8 @@ from .tools import (
     host_matches,
     run_test,
     run_widget_test,
-    stub_mod,
 )
+from .vision import analyze_screen
 
 MODEL = os.getenv("TAILOR_MODEL", "claude-haiku-4-5-20251001")
 MAX_ATTEMPTS = 3
@@ -162,40 +148,8 @@ def _to_mod(block) -> GeneratedMod:
 
 
 async def generate_mod(req: GenerateRequest, status: StatusCb) -> dict:
-    # DEMO_MODE: scripted prompts return pre-tested results, but paced through realistic
-    # staged status so it looks like live work (not an instant canned reply).
-    if is_demo():
-        canned = match_demo(req.prompt)
-        if canned is not None:
-            try:
-                scale = float(os.getenv("DEMO_SPEED", "1") or 1)
-            except ValueError:
-                scale = 1.0
-            is_widget = canned.get("kind") == "widget"
-            stages = (
-                [
-                    ("Reading the page…", 0.5),
-                    ("Writing the widget…", 1.9),
-                    ("Checking the data source…", 1.2),
-                    ("Testing the widget…", 1.1),
-                ]
-                if is_widget
-                else [
-                    ("Reading the page…", 0.5),
-                    ("Writing the mod…", 1.9),
-                    ("Testing the script…", 1.2),
-                ]
-            )
-            for msg, secs in stages:
-                await status(msg)
-                await asyncio.sleep(max(0.0, secs * scale + random.uniform(-0.25, 0.4)))
-            return canned
-
     if not os.getenv("ANTHROPIC_API_KEY"):
-        await status("No API key set — returning a placeholder mod.")
-        mod = stub_mod(req.prompt, req.url)
-        log_run(req.url, req.prompt, 0, True, mod.title, [])
-        return mod.model_dump()
+        raise RuntimeError("Set ANTHROPIC_API_KEY in backend/.env to generate mods or widgets.")
 
     import anthropic
 
@@ -216,6 +170,8 @@ async def generate_mod(req: GenerateRequest, status: StatusCb) -> dict:
         block = _find_tool(resp.content)
 
         if block is None:
+            if last is None:
+                last_errors = ["Claude did not return a mod or widget."]
             messages.append({"role": "assistant", "content": resp.content})
             messages.append(
                 {"role": "user", "content": "Please call write_mod or write_widget."}
@@ -268,7 +224,7 @@ async def generate_mod(req: GenerateRequest, status: StatusCb) -> dict:
 
     log_run(req.url, req.prompt, MAX_ATTEMPTS, False, last.title if last else "", last_errors)
     if last is None:
-        last = stub_mod(req.prompt, req.url)
+        raise RuntimeError("Claude did not return a mod or widget. Try rephrasing your request.")
     out = last.model_dump()
     out["warning"] = "Couldn't fully verify the result in testing — it may need a tweak."
     return out

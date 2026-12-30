@@ -8,7 +8,7 @@ import os
 import re
 from urllib.parse import urlparse
 
-from .models import GeneratedMod, TestResult
+from .models import TestResult
 
 # Strict tool schema for page mods. strict=True guarantees input validates.
 WRITE_MOD_TOOL = {
@@ -103,26 +103,6 @@ def host_matches(url: str) -> list[str]:
     return ["*://*/*"]
 
 
-def stub_mod(prompt: str, url: str) -> GeneratedMod:
-    """Returned when no ANTHROPIC_API_KEY is set — proves the pipeline end-to-end."""
-    return GeneratedMod(
-        title="Tailor placeholder",
-        description="Visible banner confirming the mod pipeline works.",
-        matches=host_matches(url),
-        css=(
-            "#tailor-placeholder{position:fixed;z-index:2147483647;top:10px;right:10px;"
-            "background:#4f46e5;color:#fff;padding:8px 12px;border-radius:10px;"
-            "font:600 13px system-ui;box-shadow:0 4px 16px rgba(0,0,0,.3)}"
-        ),
-        js=(
-            "const b=document.createElement('div');b.id='tailor-placeholder';"
-            "b.textContent='Tailored by Tailor \\u2702\\ufe0f';"
-            "document.body&&document.body.appendChild(b);"
-        ),
-        warning="No ANTHROPIC_API_KEY set — returned a placeholder, not a real mod.",
-    )
-
-
 async def run_test(snapshot_html: str, css: str, js: str) -> TestResult:
     """Load the snapshot in headless Chromium, inject css+js, report runtime errors."""
     return await _smoke(snapshot_html, css, js)
@@ -207,8 +187,6 @@ async def fetch_widget_data(ds: dict):
     import httpx
 
     kind = ds.get("kind")
-    if kind == "demo":
-        return ds.get("data")
     if kind == "apify":
         token = os.getenv("APIFY_TOKEN")
         if not token:
