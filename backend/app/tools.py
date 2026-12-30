@@ -120,11 +120,25 @@ async def run_widget_test(render_js: str, css: str, sample_data) -> TestResult:
     return await _smoke("<div id='root'></div>", css, js)
 
 
+_IGNORED_RESOURCES = {"image", "media", "font"}
+
+
+def _is_resource_load_error(text: str) -> bool:
+    """Browser-generated noise for a failed subresource load (e.g. a dead <img> URL)."""
+    return text.startswith("Failed to load resource")
+
+
 async def _smoke(snapshot_html: str, css: str, js: str) -> TestResult:
     try:
         from playwright.async_api import async_playwright
     except Exception as e:  # pragma: no cover
-        return TestResult(ok=True, notes=f"Playwright unavailable, skipped test: {e}")
+        # Fail closed: an untested change must never be reported as verified.
+        return TestResult(
+            ok=False,
+            skipped=True,
+            errors=[f"Playwright unavailable, could not test: {e}"],
+            notes="test skipped",
+        )
 
     errors: list[str] = []
     html = (
@@ -135,11 +149,18 @@ async def _smoke(snapshot_html: str, css: str, js: str) -> TestResult:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             page = await browser.new_page()
+            # Snapshots keep external image/media/font URLs; don't load them at all.
+            await page.route(
+                "**/*",
+                lambda route: route.abort()
+                if route.request.resource_type in _IGNORED_RESOURCES
+                else route.continue_(),
+            )
             page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
             page.on(
                 "console",
                 lambda m: errors.append(f"console.error: {m.text}")
-                if m.type == "error"
+                if m.type == "error" and not _is_resource_load_error(m.text)
                 else None,
             )
             await page.set_content(html, wait_until="domcontentloaded")
@@ -153,6 +174,28 @@ async def _smoke(snapshot_html: str, css: str, js: str) -> TestResult:
         errors.append(str(e))
 
     return TestResult(ok=len(errors) == 0, errors=errors, notes="smoke test")
+
+
+class DataSourceError(RuntimeError):
+    """Safe-to-return error: never contains URLs, tokens or upstream bodies."""
+
+
+def _check_public_url(url: str) -> None:
+    """Reject non-http(s) URLs and hosts that resolve to private/loopback/link-local IPs."""
+    import ipaddress
+    import socket
+
+    parts = urlparse(str(url))
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise DataSourceError("Only http(s) URLs are allowed.")
+    try:
+        infos = socket.getaddrinfo(parts.hostname, parts.port or 443)
+    except OSError:
+        raise DataSourceError("Could not resolve the data source host.") from None
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if not ip.is_global:
+            raise DataSourceError("That host is not allowed.")
 
 
 def _apply_path(data, path: str):
@@ -190,25 +233,44 @@ async def fetch_widget_data(ds: dict):
     if kind == "apify":
         token = os.getenv("APIFY_TOKEN")
         if not token:
-            raise RuntimeError("APIFY_TOKEN not set on the backend.")
+            raise DataSourceError("APIFY_TOKEN not set on the backend.")
         actor = str(ds.get("actorId", "")).replace("/", "~")
-        url = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items?token={token}"
-        async with httpx.AsyncClient(timeout=90) as c:
-            r = await c.post(url, json=ds.get("input") or {})
-            r.raise_for_status()
-            data = r.json()
+        if not re.fullmatch(r"[\w.-]+~[\w.-]+|[\w.-]+", actor):
+            raise DataSourceError("Invalid Apify actor id.")
+        url = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items"
+        try:
+            async with httpx.AsyncClient(timeout=90) as c:
+                # Token goes in a header, never the URL, so it can't leak via errors/logs.
+                r = await c.post(
+                    url,
+                    json=ds.get("input") or {},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                r.raise_for_status()
+                data = r.json()
+        except httpx.HTTPStatusError as e:
+            raise DataSourceError(f"Apify request failed (HTTP {e.response.status_code}).") from None
+        except Exception:
+            raise DataSourceError("Apify request failed.") from None
     elif kind == "http":
         method = str(ds.get("method", "GET")).upper()
-        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
-            r = await c.request(
-                method,
-                ds["url"],
-                headers=ds.get("headers") or {},
-                json=ds.get("input") if method != "GET" else None,
-            )
-            r.raise_for_status()
-            data = r.json()
+        _check_public_url(ds.get("url", ""))
+        try:
+            # No redirects: a redirect could point at an internal address after the check.
+            async with httpx.AsyncClient(timeout=30, follow_redirects=False) as c:
+                r = await c.request(
+                    method,
+                    ds["url"],
+                    headers=ds.get("headers") or {},
+                    json=ds.get("input") if method != "GET" else None,
+                )
+                r.raise_for_status()
+                data = r.json()
+        except httpx.HTTPStatusError as e:
+            raise DataSourceError(f"Data source request failed (HTTP {e.response.status_code}).") from None
+        except Exception:
+            raise DataSourceError("Data source request failed.") from None
     else:
-        raise RuntimeError(f"unknown dataSource kind: {kind!r}")
+        raise DataSourceError("unknown dataSource kind.")
 
     return _apply_path(data, ds.get("jsonPath", ""))

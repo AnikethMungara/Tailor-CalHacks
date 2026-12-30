@@ -14,6 +14,10 @@ const STORAGE_KEY = 'tailor:mods';
 // Backend HTTP base for widget data polling, derived from the WS URL (ws->http, wss->https).
 // Used by the background worker, which proxies widget fetches (page CSP blocks them in the
 // user-script world).
+// Shared secret for /widget/fetch (must match backend TAILOR_API_KEY). Only used from the
+// background worker, never from page-reachable code.
+export const TAILOR_KEY: string = (import.meta.env as any).WXT_TAILOR_KEY || '';
+
 export const HTTP_BASE: string = (() => {
   const ws = (import.meta.env as any).WXT_WS_URL || 'ws://localhost:8000/ws';
   return String(ws).replace(/^ws/, 'http').replace(/\/ws$/, '');

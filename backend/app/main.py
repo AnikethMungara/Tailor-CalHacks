@@ -26,13 +26,15 @@ def _load_dotenv(path: Path) -> None:
 # Load backend/.env before importing the agent (which reads env at import time).
 _load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect  # noqa: E402
+import hmac  # noqa: E402
+
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
 from .agent import assist, generate_mod  # noqa: E402
 from .models import GenerateRequest  # noqa: E402
-from .tools import fetch_widget_data  # noqa: E402
+from .tools import DataSourceError, fetch_widget_data  # noqa: E402
 
 app = FastAPI(title="Tailor backend")
 
@@ -44,6 +46,19 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+def _widget_fetch_authorized(request: Request) -> bool:
+    """/widget/fetch makes server-side requests, so it must not be open to the internet.
+
+    If TAILOR_API_KEY is set, callers must send it as X-Tailor-Key. If it is unset, only
+    loopback clients (local dev) are allowed.
+    """
+    key = os.getenv("TAILOR_API_KEY")
+    if key:
+        return hmac.compare_digest(request.headers.get("x-tailor-key", ""), key)
+    host = request.client.host if request.client else ""
+    return host in ("127.0.0.1", "::1", "localhost")
+
 # Cache widget data by dataSource so polling doesn't hammer Apify/upstream.
 _widget_cache: dict[str, tuple[float, object]] = {}
 
@@ -54,8 +69,12 @@ async def health():
 
 
 @app.post("/widget/fetch")
-async def widget_fetch(payload: dict):
+async def widget_fetch(payload: dict, request: Request):
+    if not _widget_fetch_authorized(request):
+        return JSONResponse(status_code=401, content={"error": "Unauthorized."})
     ds = payload.get("dataSource") or {}
+    if not isinstance(ds, dict):
+        return JSONResponse(status_code=400, content={"error": "Invalid dataSource."})
     refresh = int(ds.get("refreshSec") or 30)
     key = json.dumps(ds, sort_keys=True)
     now = time.time()
@@ -64,8 +83,10 @@ async def widget_fetch(payload: dict):
         return {"data": hit[1], "cached": True}
     try:
         data = await fetch_widget_data(ds)
-    except Exception as e:
+    except DataSourceError as e:
         return JSONResponse(status_code=502, content={"error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=502, content={"error": "Data source request failed."})
     _widget_cache[key] = (now, data)
     return {"data": data, "cached": False}
 
@@ -114,7 +135,11 @@ async def ws(websocket: WebSocket):
                     )
             except Exception as e:  # surface failures to the panel instead of dropping
                 await websocket.send_json(
-                    {"type": "error", "requestId": req.requestId, "message": str(e)}
+                    {
+                        "type": "error",
+                        "requestId": req.requestId,
+                        "message": str(e) if isinstance(e, (RuntimeError, DataSourceError)) else "Request failed.",
+                    }
                 )
     except WebSocketDisconnect:
         return
