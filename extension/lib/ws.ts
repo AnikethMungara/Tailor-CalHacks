@@ -1,6 +1,5 @@
 // WebSocket client for a single generate request. The side panel owns the connection
-// (content scripts can't reach localhost; MV3 workers sleep). One connection per request
-// keeps things simple and robust for the demo.
+// (content scripts can't reach localhost; MV3 workers sleep). Each request uses its own connection.
 
 import type { ClientMessage, ServerMessage, GeneratedMod } from './protocol';
 
