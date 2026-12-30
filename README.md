@@ -39,14 +39,6 @@ Mods" panel you can toggle/edit/delete, and a bad mod can't break the rest of yo
 
 ---
 
-## Demo
-
-> 📹 **Demo video:** _add link_
->
-> 🖼️ _Screenshots: side panel · a live widget · the 👁 screen-assist answer_
-
----
-
 ## How it works
 
 ```
@@ -74,12 +66,6 @@ Full breakdown in **[ARCHITECTURE.md](./ARCHITECTURE.md)**.
 
 ## Quick start
 
-### Windows (one click)
-Double-click **`Start-Tailor.bat`** (or the **Tailor** desktop shortcut) — it launches the
-backend and the extension dev build in their own windows.
-
-### Manual
-
 **1. Backend**
 ```bash
 cd backend
@@ -105,10 +91,10 @@ the Tailor toolbar icon.
 it, applies it live, and it persists on reload. Other sites stay untouched.
 
 ### Keys (`backend/.env`)
-All optional — the app degrades gracefully without each one.
+Set `ANTHROPIC_API_KEY` to generate mods and widgets and use screen assist. The other keys are optional.
 ```
-ANTHROPIC_API_KEY=      # Claude agent (without it: a visible placeholder mod)
-APIFY_TOKEN=            # live widgets that scrape (apify.com)
+ANTHROPIC_API_KEY=      # required for the Claude agent
+APIFY_TOKEN=            # only needed for widgets that scrape (apify.com)
 GEMINI_API_KEY=         # 👁 screen assist vision (aistudio.google.com); else DOM-only
 ```
 Convex sync is optional: run `npx convex dev` in `extension/`, then set `WXT_CONVEX_URL` in
