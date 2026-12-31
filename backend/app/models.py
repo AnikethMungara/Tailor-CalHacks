@@ -44,3 +44,5 @@ class TestResult(BaseModel):
     ok: bool
     errors: list[str] = Field(default_factory=list)
     notes: str = ""
+    # True when the test could not run at all (e.g. Playwright missing); never "verified".
+    skipped: bool = False

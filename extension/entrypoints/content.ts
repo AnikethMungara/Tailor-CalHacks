@@ -1,5 +1,4 @@
 import { captureSnapshot } from '@/lib/snapshot';
-import { HTTP_BASE } from '@/lib/mods';
 import type { GetSnapshotRequest, SnapshotResponse } from '@/lib/protocol';
 
 // Captures a trimmed DOM snapshot of the active page on demand, and relays widget data
@@ -31,12 +30,11 @@ export default defineContentScript({
       console.debug('[Tailor] widget fetch relay received', d.dataSource);
       let json: unknown;
       try {
-        const res = await fetch(HTTP_BASE + '/widget/fetch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ dataSource: d.dataSource }),
+        // Relay through the background worker, which holds the API key.
+        json = await chrome.runtime.sendMessage({
+          type: 'WIDGET_FETCH',
+          dataSource: d.dataSource,
         });
-        json = await res.json();
       } catch (e) {
         json = { error: e instanceof Error ? e.message : String(e) };
       }

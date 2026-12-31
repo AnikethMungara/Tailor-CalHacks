@@ -5,6 +5,7 @@ import {
   syncAllMods,
   userScriptsAvailable,
   HTTP_BASE,
+  TAILOR_KEY,
 } from '@/lib/mods';
 
 // The background service worker owns all chrome.userScripts calls (that API is only
@@ -45,7 +46,7 @@ export default defineBackground(() => {
           const t = setTimeout(() => ctrl.abort(), 40_000);
           const res = await fetch(HTTP_BASE + '/widget/fetch', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Tailor-Key': TAILOR_KEY },
             body: JSON.stringify({ dataSource: message.dataSource }),
             signal: ctrl.signal,
           });
@@ -60,7 +61,24 @@ export default defineBackground(() => {
   );
 
   chrome.runtime.onMessage.addListener(
-    (msg: BackgroundRequest, _sender, sendResponse: (r: BackgroundResponse) => void) => {
+    (msg: BackgroundRequest, sender, sendResponse: (r: BackgroundResponse) => void) => {
+      // Widget data relay from our own content script (not from page JS).
+      if ((msg as any)?.type === 'WIDGET_FETCH') {
+        if (sender.id !== chrome.runtime.id || !sender.tab) return;
+        (async () => {
+          try {
+            const res = await fetch(HTTP_BASE + '/widget/fetch', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-Tailor-Key': TAILOR_KEY },
+              body: JSON.stringify({ dataSource: (msg as any).dataSource }),
+            });
+            sendResponse((await res.json()) as any);
+          } catch (e) {
+            sendResponse({ error: e instanceof Error ? e.message : String(e) } as any);
+          }
+        })();
+        return true;
+      }
       (async () => {
         try {
           switch (msg.type) {

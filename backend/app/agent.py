@@ -10,6 +10,7 @@ from typing import Awaitable, Callable
 from .db import log_run
 from .models import GenerateRequest, GeneratedMod, TestResult
 from .tools import (
+    DataSourceError,
     WRITE_MOD_TOOL,
     WRITE_WIDGET_TOOL,
     fetch_widget_data,
@@ -189,7 +190,8 @@ async def generate_mod(req: GenerateRequest, status: StatusCb) -> dict:
             try:
                 real_data = await fetch_widget_data(last.dataSource or {})
             except Exception as e:
-                result = TestResult(ok=False, errors=[f"dataSource error: {e}"])
+                msg = str(e) if isinstance(e, DataSourceError) else "data source request failed"
+                result = TestResult(ok=False, errors=[f"dataSource error: {msg}"])
             else:
                 await status("Testing the widget…")
                 result = await run_widget_test(last.renderJs, last.css, real_data)
@@ -202,6 +204,9 @@ async def generate_mod(req: GenerateRequest, status: StatusCb) -> dict:
             return last.model_dump()
 
         last_errors = result.errors
+        if result.skipped:
+            # The tester itself is unavailable; retrying the model can't help.
+            break
         if attempt < MAX_ATTEMPTS:
             messages.append({"role": "assistant", "content": resp.content})
             messages.append(
@@ -222,11 +227,14 @@ async def generate_mod(req: GenerateRequest, status: StatusCb) -> dict:
                 }
             )
 
-    log_run(req.url, req.prompt, MAX_ATTEMPTS, False, last.title if last else "", last_errors)
+    log_run(req.url, req.prompt, attempt, False, last.title if last else "", last_errors)
     if last is None:
         raise RuntimeError("Claude did not return a mod or widget. Try rephrasing your request.")
     out = last.model_dump()
-    out["warning"] = "Couldn't fully verify the result in testing — it may need a tweak."
+    if result.skipped:
+        out["warning"] = "Couldn't test this change (the test browser isn't available), so it is unverified."
+    else:
+        out["warning"] = "Couldn't fully verify the result in testing — it may need a tweak."
     return out
 
 
@@ -289,10 +297,20 @@ async def assist(req: GenerateRequest, status: StatusCb) -> dict:
         await status("Testing the widget…")
         try:
             real = await fetch_widget_data(last.dataSource or {})
-        except Exception:
-            real = {}
-        await run_widget_test(last.renderJs, last.css, real)
+        except Exception as e:
+            msg = str(e) if isinstance(e, DataSourceError) else "data source request failed"
+            result = TestResult(ok=False, errors=[f"dataSource error: {msg}"])
+        else:
+            result = await run_widget_test(last.renderJs, last.css, real)
     else:
         await status("Testing the script…")
-        await run_test(req.snapshot, last.css, last.js)
-    return {"kind": "mod", "mod": last.model_dump()}
+        result = await run_test(req.snapshot, last.css, last.js)
+
+    out = last.model_dump()
+    if not result.ok:
+        if result.skipped:
+            out["warning"] = "Couldn't test this change (the test browser isn't available), so it is unverified."
+        else:
+            out["warning"] = "Couldn't fully verify the result in testing — it may need a tweak."
+        log_run(req.url, req.prompt, 1, False, last.title, result.errors)
+    return {"kind": "mod", "mod": out}
